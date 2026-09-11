@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Models\Product;
 use App\Models\ProductImage;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Validator;
 
 class ProductController extends Controller
@@ -15,18 +16,28 @@ class ProductController extends Controller
      */
     public function index(Request $request)
     {
-        $query = Product::with('images')->orderBy('created_at', 'desc');
+        $section = $request->has('section')
+            && in_array($request->section, ['discover', 'fresh', 'bestseller'])
+            ? $request->section
+            : 'all';
 
-        // Filter berdasarkan home_section jika ada query param
-        if ($request->has('section') && in_array($request->section, ['discover', 'fresh', 'bestseller'])) {
-            $query->where('home_section', $request->section);
-        }
+        // Cache key per-section, TTL 5 menit
+        $cacheKey = "products:{$section}";
 
-        $products = $query->get();
+        $products = Cache::remember($cacheKey, now()->addMinutes(5), function () use ($section) {
+            $query = Product::with('images')->orderBy('created_at', 'desc');
 
-        return response()->json([
-            'products' => $products->map(fn($p) => $this->formatProduct($p)),
-        ]);
+            if ($section !== 'all') {
+                $query->where('home_section', $section);
+            }
+
+            return $query->get()->map(fn($p) => $this->formatProduct($p));
+        });
+
+        return response()->json(['products' => $products])
+            // Browser cache 1 menit, stale-while-revalidate 30 detik
+            ->header('Cache-Control', 'public, max-age=60, stale-while-revalidate=30')
+            ->header('Vary', 'Accept-Encoding');
     }
 
     /**
@@ -48,7 +59,7 @@ class ProductController extends Controller
             'description'  => 'nullable|string',
             'features'     => 'nullable|array',
             'features.*'   => 'string|max:255',
-            'price'        => 'required|numeric|min:0',
+            'price'        => 'nullable|numeric|min:0',
             'stock_status' => 'required|in:available,out_of_stock',
             'label'        => 'required|in:none,best_seller,new',
             'home_section' => 'nullable|in:discover,fresh,bestseller',
@@ -64,7 +75,7 @@ class ProductController extends Controller
             'name'         => $request->name,
             'description'  => $request->description,
             'features'     => $request->features ?? [],
-            'price'        => $request->price,
+            'price'        => $request->input('price', 0),
             'stock_status' => $request->stock_status,
             'label'        => $request->label,
             'home_section' => $request->home_section ?: null,
@@ -83,6 +94,9 @@ class ProductController extends Controller
 
         $product->load('images');
 
+        // Hapus semua cache produk setelah mutasi
+        $this->clearProductsCache();
+
         return response()->json([
             'message' => 'Produk berhasil ditambahkan!',
             'product' => $this->formatProduct($product),
@@ -99,7 +113,7 @@ class ProductController extends Controller
             'description'  => 'nullable|string',
             'features'     => 'nullable|array',
             'features.*'   => 'string|max:255',
-            'price'        => 'required|numeric|min:0',
+            'price'        => 'nullable|numeric|min:0',
             'stock_status' => 'required|in:available,out_of_stock',
             'label'        => 'required|in:none,best_seller,new',
             'home_section' => 'nullable|in:discover,fresh,bestseller',
@@ -113,13 +127,16 @@ class ProductController extends Controller
             'name'         => $request->name,
             'description'  => $request->description,
             'features'     => $request->features ?? [],
-            'price'        => $request->price,
+            'price'        => $request->input('price', $product->price),
             'stock_status' => $request->stock_status,
             'label'        => $request->label,
             'home_section' => $request->home_section ?: null,
         ]);
 
         $product->load('images');
+
+        // Hapus semua cache produk setelah mutasi
+        $this->clearProductsCache();
 
         return response()->json([
             'message' => 'Produk berhasil diperbarui!',
@@ -133,6 +150,10 @@ class ProductController extends Controller
     public function destroy(Product $product)
     {
         $product->delete();
+
+        // Hapus semua cache produk setelah mutasi
+        $this->clearProductsCache();
+
         return response()->json(['message' => 'Produk berhasil dihapus!']);
     }
 
@@ -170,6 +191,8 @@ class ProductController extends Controller
             ];
         }
 
+        $this->clearProductsCache();
+
         return response()->json([
             'message' => 'Gambar berhasil ditambahkan!',
             'images'  => $savedImages,
@@ -195,6 +218,8 @@ class ProductController extends Controller
             }
         }
 
+        $this->clearProductsCache();
+
         return response()->json(['message' => 'Gambar berhasil dihapus!']);
     }
 
@@ -210,10 +235,22 @@ class ProductController extends Controller
         $product->images()->update(['is_primary' => false]);
         $productImage->update(['is_primary' => true]);
 
+        $this->clearProductsCache();
+
         return response()->json(['message' => 'Gambar utama berhasil diubah!']);
     }
 
-    // ─── Helper ────────────────────────────────────────────────────────────────
+    // ─── Helpers ───────────────────────────────────────────────────────────────
+
+    /**
+     * Hapus semua cache keys produk (dipanggil setelah setiap mutasi).
+     */
+    private function clearProductsCache(): void
+    {
+        foreach (['all', 'discover', 'fresh', 'bestseller'] as $section) {
+            Cache::forget("products:{$section}");
+        }
+    }
 
     private function formatProduct(Product $product): array
     {
@@ -237,3 +274,4 @@ class ProductController extends Controller
         ];
     }
 }
+
