@@ -3,11 +3,10 @@
 namespace App\Http\Middleware;
 
 use Closure;
-use Illuminate\Http\Request;
-use Symfony\Component\HttpFoundation\Response;
-use Firebase\JWT\JWT;
-use Firebase\JWT\Key;
 use Exception;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Http;
+use Symfony\Component\HttpFoundation\Response;
 
 class SupabaseAuth
 {
@@ -24,15 +23,15 @@ class SupabaseAuth
             return response()->json(['message' => 'Unauthorized. Token not provided.'], 401);
         }
 
-        try {
-            $supabaseUrl = env('SUPABASE_URL');
-            $supabaseKey = env('SUPABASE_KEY');
-            
-            if (!$supabaseUrl || !$supabaseKey) {
-                throw new Exception('Supabase URL or Key is not configured in .env');
-            }
+        $supabaseUrl = config('services.supabase.url');
+        $supabaseKey = config('services.supabase.key');
 
-            $requestHttp = \Illuminate\Support\Facades\Http::withHeaders([
+        if (!$supabaseUrl || !$supabaseKey) {
+            return response()->json(['message' => 'Authentication service unavailable.'], 503);
+        }
+
+        try {
+            $requestHttp = Http::withHeaders([
                 'apikey' => $supabaseKey,
                 'Authorization' => 'Bearer ' . $token,
             ]);
@@ -42,23 +41,31 @@ class SupabaseAuth
                 $requestHttp = $requestHttp->withoutVerifying();
             }
 
-            $response = $requestHttp->get("{$supabaseUrl}/auth/v1/user");
+            $response = $requestHttp->get(rtrim($supabaseUrl, '/').'/auth/v1/user');
+        } catch (Exception) {
+            return response()->json(['message' => 'Authentication service unavailable.'], 503);
+        }
 
-            if ($response->failed()) {
-                throw new Exception('Token dari frontend tidak valid.');
+        if (!$response->successful()) {
+            if (in_array($response->status(), [401, 403], true)) {
+                return response()->json(['message' => 'Unauthorized. Invalid token.'], 401);
             }
 
-            $user = $response->json();
-            
-            // Simpan data user ke dalam request
-            $request->attributes->set('supabase_user', (object) $user);
-
-        } catch (Exception $e) {
-            return response()->json([
-                'message' => 'Unauthorized. Invalid token.',
-                'error' => $e->getMessage()
-            ], 401);
+            return response()->json(['message' => 'Authentication service unavailable.'], 503);
         }
+
+        $user = $response->json();
+        $userId = data_get($user, 'id');
+
+        if (!is_string($userId) || $userId === '') {
+            return response()->json(['message' => 'Unauthorized. Invalid user.'], 401);
+        }
+
+        if (!in_array($userId, config('services.supabase.admin_user_ids', []), true)) {
+            return response()->json(['message' => 'Forbidden. Admin access required.'], 403);
+        }
+
+        $request->attributes->set('supabase_user', (object) $user);
 
         return $next($request);
     }
