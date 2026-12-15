@@ -10,6 +10,8 @@ use Illuminate\Support\Facades\Validator;
 
 class ProductController extends Controller
 {
+    private const PRODUCTS_CACHE_PREFIX = 'products:v2:';
+
     /**
      * Daftar semua produk beserta gambarnya (Publik).
      * Query param: ?section=discover|fresh|bestseller
@@ -22,16 +24,16 @@ class ProductController extends Controller
             : 'all';
 
         // Cache key per-section, TTL 5 menit
-        $cacheKey = "products:{$section}";
+        $cacheKey = self::PRODUCTS_CACHE_PREFIX.$section;
 
         $products = Cache::remember($cacheKey, now()->addMinutes(5), function () use ($section) {
-            $query = Product::with('images')->orderBy('created_at', 'desc');
+            $query = Product::with('images')->orderByDesc('created_at')->orderByDesc('id');
 
             if ($section !== 'all') {
                 $query->where('home_section', $section);
             }
 
-            return $query->get()->map(fn($p) => $this->formatProduct($p));
+            return $query->get()->map(fn($p) => $this->formatProduct($p))->all();
         });
 
         return response()->json(['products' => $products])
@@ -248,7 +250,7 @@ class ProductController extends Controller
     private function clearProductsCache(): void
     {
         foreach (['all', 'discover', 'fresh', 'bestseller'] as $section) {
-            Cache::forget("products:{$section}");
+            Cache::forget(self::PRODUCTS_CACHE_PREFIX.$section);
         }
     }
 
@@ -268,9 +270,9 @@ class ProductController extends Controller
                 'url'        => $img->image_path,
                 'is_primary' => $img->is_primary,
                 'sort_order' => $img->sort_order,
-            ]),
-            'created_at'   => $product->created_at,
-            'updated_at'   => $product->updated_at,
+            ])->all(),
+            'created_at'   => $product->created_at?->toJSON(),
+            'updated_at'   => $product->updated_at?->toJSON(),
         ];
     }
 }
